@@ -1,0 +1,6 @@
+bin/
+dist/
+*.json
+!cmd/hydrat-client/testdata/*.json
+*.db
+cache.db

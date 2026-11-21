@@ -1,0 +1,115 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests
+        run: go test ./...
+
+  build:
+    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: windows
+            goarch: amd64
+            suffix: ".exe"
+          - goos: windows
+            goarch: arm64
+            suffix: ".exe"
+          - goos: linux
+            goarch: amd64
+            suffix: ""
+          - goos: linux
+            goarch: arm64
+            suffix: ""
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Build launcher
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p staging
+          go build -trimpath -ldflags "-s -w" -o "staging/hydrat-client${{ matrix.suffix }}" ./cmd/hydrat-client
+      - name: Fetch sing-box release asset
+        env:
+          SING_BOX_VERSION: ${{ vars.SING_BOX_VERSION }}
+        run: |
+          version="${SING_BOX_VERSION:-1.14.4}"
+          case "${{ matrix.goos }}-${{ matrix.goarch }}" in
+            windows-amd64) asset="sing-box-${version}-windows-amd64.zip" ;;
+            windows-arm64) asset="sing-box-${version}-windows-arm64.zip" ;;
+            linux-amd64)   asset="sing-box-${version}-linux-amd64.tar.gz" ;;
+            linux-arm64)   asset="sing-box-${version}-linux-arm64.tar.gz" ;;
+          esac
+          curl -fsSL -o "/tmp/${asset}" "https://github.com/SagerNet/sing-box/releases/download/v${version}/${asset}"
+          mkdir -p /tmp/sb
+          case "${asset}" in
+            *.zip) unzip -q -o "/tmp/${asset}" -d /tmp/sb ;;
+            *.tar.gz) tar xzf "/tmp/${asset}" -C /tmp/sb ;;
+          esac
+          find /tmp/sb -maxdepth 2 -type f \( -name 'sing-box*' -o -name '*.dll' -o -name 'LICENSE' \) -exec cp {} staging/ \;
+          if [ -f staging/LICENSE ]; then mv staging/LICENSE staging/sing-box-LICENSE; fi
+          ls -la staging
+      - name: Package archive
+        run: |
+          name="hydrat-client-${{ matrix.goos }}-${{ matrix.goarch }}"
+          if [ "${{ matrix.goos }}" = "windows" ]; then
+            cd staging && zip -q -r "../${name}.zip" . && cd ..
+          else
+            tar czf "${name}.tar.gz" -C staging .
+          fi
+          sha256sum ${name}.* > ${name}.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hydrat-client-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            hydrat-client-*.zip
+            hydrat-client-*.tar.gz
+            hydrat-client-*.sha256
+          if-no-files-found: error
+
+  publish:
+    name: Publish release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" artifacts/* \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
