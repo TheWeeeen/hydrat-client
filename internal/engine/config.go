@@ -1,14 +1,19 @@
-package main
+package engine
 
 import (
+	"context"
+	"fmt"
 	"net"
 	"strconv"
+	"time"
+
+	"github.com/TheWeeeen/hydrat-client/internal/profile"
 )
 
-// buildConfig renders a sing-box configuration: a WireGuard endpoint to the
+// BuildConfig renders a sing-box configuration: a WireGuard endpoint to the
 // Hydrat gateway, a proxy selector with failover to a direct outbound, and the
 // requested inbounds (TUN for system routing, mixed for a local SOCKS/HTTP proxy).
-func buildConfig(profile wgProfile, socksPort int, modes map[string]bool) (map[string]any, []string) {
+func BuildConfig(profile profile.Profile, socksPort int, modes map[string]bool) (map[string]any, []string) {
 	var warnings []string
 	host, port := splitHostPort(profile.Endpoint)
 	if net.ParseIP(host) == nil && modes["tun"] {
@@ -66,12 +71,7 @@ func buildConfig(profile wgProfile, socksPort int, modes map[string]bool) (map[s
 		})
 	}
 	if modes["socks"] {
-		inbounds = append(inbounds, map[string]any{
-			"type":        "mixed",
-			"tag":         "mixed-in",
-			"listen":      "127.0.0.1",
-			"listen_port": socksPort,
-		})
+		inbounds = append(inbounds, proxyInbound("127.0.0.1", socksPort, LANCredentials{}))
 	}
 	config["inbounds"] = inbounds
 	if modes["tun"] {
@@ -80,6 +80,21 @@ func buildConfig(profile wgProfile, socksPort int, modes map[string]bool) (map[s
 		}
 	}
 	return config, warnings
+}
+
+type LANCredentials struct {
+	Username string `json:"username"`
+	Password string `json:"password"`
+}
+
+func proxyInbound(address string, port int, credentials LANCredentials) map[string]any {
+	inbound := map[string]any{
+		"type": "mixed", "tag": "mixed-in", "listen": address, "listen_port": port,
+	}
+	if credentials != (LANCredentials{}) {
+		inbound["users"] = []LANCredentials{credentials}
+	}
+	return inbound
 }
 
 func splitHostPort(endpoint string) (string, int) {
@@ -92,4 +107,33 @@ func splitHostPort(endpoint string) (string, int) {
 		return host, 51820
 	}
 	return host, port
+}
+
+// desktopConfig uses the gateway DNS through WireGuard. Resolve the gateway
+// itself before the tunnel starts so it does not depend on its own DNS.
+func desktopConfig(p profile.Profile, port int, mode string) (map[string]any, error) {
+	host, endpointPort := splitHostPort(p.Endpoint)
+	if net.ParseIP(host) == nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+		if err != nil || len(addrs) == 0 {
+			return nil, fmt.Errorf("не удалось найти IP шлюза %q", host)
+		}
+		p.Endpoint = net.JoinHostPort(addrs[0].String(), strconv.Itoa(endpointPort))
+	}
+	cfg, _ := BuildConfig(p, port, map[string]bool{mode: true})
+	dns := cfg["dns"].(map[string]any)
+	dns["servers"].([]any)[0].(map[string]any)["detour"] = "hydrat"
+	route := cfg["route"].(map[string]any)
+	route["default_domain_resolver"] = "gateway-dns"
+	// Binding to the default interface misroutes WireGuard UDP for loopback gateways.
+	gateway, _ := splitHostPort(p.Endpoint)
+	route["auto_detect_interface"] = mode == "tun" && !net.ParseIP(gateway).IsLoopback()
+	if mode == "tun" {
+		// Route ICMP on Linux and keep Windows DNS on the tunnel adapter.
+		cfg["inbounds"].([]any)[0].(map[string]any)["strict_route"] = true
+		route["rules"] = []any{map[string]any{"inbound": "tun-in", "port": 53, "action": "hijack-dns"}}
+	}
+	return cfg, nil
 }

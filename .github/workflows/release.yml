@@ -33,16 +33,12 @@ jobs:
         include:
           - goos: windows
             goarch: amd64
-            suffix: ".exe"
           - goos: windows
             goarch: arm64
-            suffix: ".exe"
           - goos: linux
             goarch: amd64
-            suffix: ""
           - goos: linux
             goarch: arm64
-            suffix: ""
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -56,7 +52,12 @@ jobs:
           CGO_ENABLED: "0"
         run: |
           mkdir -p staging
-          go build -trimpath -ldflags "-s -w" -o "staging/hydrat-client${{ matrix.suffix }}" ./cmd/hydrat-client
+          if [ "${GOOS}" = "windows" ]; then
+            go build -trimpath -ldflags "-s -w -H windowsgui" -o staging/hydrat-client.exe ./cmd/hydrat-client
+            go build -trimpath -ldflags "-s -w" -o staging/hydrat-client-cli.exe ./cmd/hydrat-client
+          else
+            go build -trimpath -ldflags "-s -w" -o staging/hydrat-client ./cmd/hydrat-client
+          fi
       - name: Fetch sing-box release asset
         env:
           SING_BOX_VERSION: ${{ vars.SING_BOX_VERSION }}
@@ -76,6 +77,9 @@ jobs:
           esac
           find /tmp/sb -maxdepth 2 -type f \( -name 'sing-box*' -o -name '*.dll' -o -name 'LICENSE' \) -exec cp {} staging/ \;
           if [ -f staging/LICENSE ]; then mv staging/LICENSE staging/sing-box-LICENSE; fi
+          binary=sing-box
+          if [ "${{ matrix.goos }}" = "windows" ]; then binary=sing-box.exe; fi
+          test -f "staging/$binary"
           ls -la staging
       - name: Package archive
         run: |
@@ -95,12 +99,50 @@ jobs:
             hydrat-client-*.sha256
           if-no-files-found: error
 
+  installer:
+    name: Build Windows installer
+    needs: build
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: hydrat-client-windows-amd64
+          path: windows-amd64
+      - uses: actions/download-artifact@v4
+        with:
+          name: hydrat-client-windows-arm64
+          path: windows-arm64
+      - name: Compile Inno Setup installer
+        shell: pwsh
+        run: |
+          foreach ($arch in @('amd64', 'arm64')) {
+            Expand-Archive "windows-$arch/hydrat-client-windows-$arch.zip" "installer-input/$arch"
+          }
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (!(Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          if (!(Test-Path $iscc)) {
+            $iscc = (Get-Command ISCC.exe -ErrorAction Stop).Source
+          }
+          $version = if ($env:GITHUB_REF_TYPE -eq 'tag') { $env:GITHUB_REF_NAME.TrimStart('v') } else { '0.2.0' }
+          & $iscc "/DAppVersion=$version" "/O$pwd/installer-output" packaging/hydrat-client.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: hydrat-client-windows-setup
+          path: installer-output/hydrat-client-windows-setup.exe
+          if-no-files-found: error
+
   publish:
     name: Publish release
-    needs: build
+    needs: [build, installer]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
@@ -112,4 +154,4 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" artifacts/* \
             --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+            --notes-file RELEASE.md

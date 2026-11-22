@@ -23,6 +23,8 @@ jobs:
       - name: Vet
         run: go vet ./...
       - name: Unit tests
-        run: go test ./...
+        run: go test ./... -skip TestUISmoke
+      - name: UI smoke test
+        run: go test ./cmd/hydrat-client -run "^TestUISmoke$" -count=1 -v
       - name: Build
         run: go build ./...

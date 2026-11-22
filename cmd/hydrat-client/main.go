@@ -14,9 +14,14 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/TheWeeeen/hydrat-client/internal/engine"
+	"github.com/TheWeeeen/hydrat-client/internal/platform"
+	"github.com/TheWeeeen/hydrat-client/internal/profile"
+	"github.com/TheWeeeen/hydrat-client/internal/ui"
 )
 
-const version = "0.1.0"
+const version = "0.2.0"
 
 type options struct {
 	profile   string
@@ -29,6 +34,7 @@ type options struct {
 
 func main() {
 	var opts options
+	var desktop ui.Options
 	flags := flag.NewFlagSet("hydrat-client", flag.ContinueOnError)
 	flags.StringVar(&opts.profile, "profile", "", "WireGuard profile from the Hydrat panel (.conf)")
 	flags.StringVar(&opts.out, "out", ".", "where to write singbox-hydrat.json")
@@ -36,20 +42,45 @@ func main() {
 	flags.IntVar(&opts.socksPort, "socks-port", 2080, "local SOCKS/Mixed port")
 	flags.BoolVar(&opts.run, "run", false, "start sing-box after writing the config")
 	flags.BoolVar(&opts.showVer, "version", false, "print version")
+	flags.BoolVar(&desktop.NoBrowser, "no-browser", false, "start the local UI without opening a browser")
 	flags.Usage = usage(flags)
-	if err := flags.Parse(os.Args[1:]); err != nil {
+	args := os.Args[1:]
+	if (len(args) == 3 || (len(args) == 4 && args[3] == "-connect")) && args[0] == "-desktop-elevated" {
+		desktop.Handoff = args[1]
+		desktop.ConfigDir = args[2]
+		desktop.AutoConnect = len(args) == 4
+		args = nil
+	}
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) && !platform.IsGUI() {
+			os.Exit(2)
+		}
+		platform.ReportFatal(desktop.ConfigDir, "Не удалось разобрать параметры запуска.", "Для справки запустите консольную версию с параметром -help.", err)
 		os.Exit(2)
 	}
 	if opts.showVer {
 		fmt.Printf("hydrat-client %s (%s/%s)\n", version, runtime.GOOS, runtime.GOARCH)
 		return
 	}
+	if len(args) == 0 || (desktop.NoBrowser && opts.profile == "" && flags.NArg() == 0) {
+		desktop.ProxyPort = opts.socksPort
+		if err := ui.Run(desktop); err != nil {
+			hint := "Запустите ./hydrat-client -no-browser и откройте ссылку из терминала."
+			if runtime.GOOS == "windows" {
+				hint = "Запустите hydrat-client-cli.exe -no-browser и откройте ссылку из терминала."
+			}
+			platform.ReportFatal(desktop.ConfigDir, "Не удалось открыть Hydrat.", hint, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if opts.profile == "" {
 		flags.Usage()
+		platform.ReportFatal("", "Не указан профиль Hydrat.", "Для интерфейса запустите Hydrat без параметров. Для командной строки укажите -profile.", nil)
 		os.Exit(2)
 	}
 	if err := execute(opts); err != nil {
-		fmt.Fprintln(os.Stderr, "error: "+err.Error())
+		platform.ReportFatal("", "Не удалось выполнить команду Hydrat.", "Проверьте профиль, параметры запуска и наличие sing-box рядом с Hydrat.", err)
 		os.Exit(1)
 	}
 }
@@ -57,7 +88,7 @@ func main() {
 func usage(flags *flag.FlagSet) func() {
 	return func() {
 		fmt.Fprintf(flags.Output(), "hydrat-client %s — WireGuard gateway client\n\n", version)
-		fmt.Fprintf(flags.Output(), "usage: hydrat-client -profile hydrat-phone.conf [-out DIR] [-only tun,socks] [-socks-port 2080] [-run]\n\n")
+		fmt.Fprintf(flags.Output(), "usage: hydrat-client [-no-browser]\n       hydrat-client -profile hydrat-phone.conf [-out DIR] [-only tun,socks] [-socks-port 2080] [-run]\n\n")
 		flags.PrintDefaults()
 	}
 }
@@ -66,7 +97,7 @@ func execute(opts options) error {
 	if runtime.GOOS != "linux" && runtime.GOOS != "windows" {
 		return fmt.Errorf("this build targets linux and windows; you are on %s (build from source: go build ./cmd/hydrat-client)", runtime.GOOS)
 	}
-	peer, err := parseProfile(opts.profile)
+	peer, err := profile.Load(opts.profile)
 	if err != nil {
 		return err
 	}
@@ -74,7 +105,7 @@ func execute(opts options) error {
 	if err != nil {
 		return err
 	}
-	cfg, warnings := buildConfig(peer, opts.socksPort, modes)
+	cfg, warnings := engine.BuildConfig(peer, opts.socksPort, modes)
 	for _, warning := range warnings {
 		fmt.Fprintln(os.Stderr, "warning: "+warning)
 	}
@@ -124,7 +155,7 @@ func parseModes(value string) (map[string]bool, error) {
 }
 
 func runSingBox(configPath string) error {
-	binary, err := findSingBox()
+	binary, err := engine.FindSingBox()
 	if err != nil {
 		return err
 	}
@@ -133,28 +164,10 @@ func runSingBox(configPath string) error {
 	command.Stdout = os.Stdout
 	command.Stderr = os.Stderr
 	command.Stdin = os.Stdin
-	return command.Run()
-}
-
-// findSingBox looks for sing-box next to this binary first (the release bundle
-// ships it), then in PATH.
-func findSingBox() (string, error) {
-	name := "sing-box"
-	if runtime.GOOS == "windows" {
-		name += ".exe"
+	closeChild, err := platform.StartChild(command, platform.IsGUI())
+	if err != nil {
+		return err
 	}
-	var candidates []string
-	if executable, err := os.Executable(); err == nil {
-		dir := filepath.Dir(executable)
-		candidates = append(candidates, filepath.Join(dir, name), filepath.Join(dir, "..", name))
-	}
-	if found, err := exec.LookPath(name); err == nil {
-		candidates = append(candidates, found)
-	}
-	for _, candidate := range candidates {
-		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
-			return candidate, nil
-		}
-	}
-	return "", fmt.Errorf("sing-box not found: put sing-box next to this program or install it into PATH")
+	defer closeChild()
+	return command.Wait()
 }

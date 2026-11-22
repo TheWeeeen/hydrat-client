@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hydrat</title>
+<style>
+:root {
+  color-scheme: dark;
+  --canvas: #04040b; --panel: #121113; --inset: #1a191b;
+  --border: #2b292d; --hover: #3c393f; --text: #eeeef0;
+  --muted: #b5b2bc; --green: #71d083; --green-border: #366740;
+  --wash: #1d3a24; --notice: #e2ddfe;
+  font: 16px/1.5 Inter, system-ui, sans-serif; letter-spacing: .025em;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: 0; color: var(--text); background: var(--canvas) }
+main { width: min(100% - 32px, 1200px); margin: 40px auto }
+header, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px }
+header { justify-content: space-between; margin-bottom: 24px }
+h1 { margin: 0; font-size: 36px; font-weight: 600; line-height: 1.11; letter-spacing: -.9px }
+h2 { margin: 0 0 16px; color: #e5e5e5; font-size: 20px; font-weight: 600; line-height: 1.4 }
+p { margin: 0 }
+small, label, .muted, dt { color: var(--muted); font-size: 14px; line-height: 1.43 }
+section, details.log {
+  border: 1px solid var(--border); background: var(--panel);
+  border-radius: 6px; padding: 24px; margin-bottom: 16px;
+}
+.status { color: var(--muted); display: inline-flex; align-items: center; gap: 8px; font-size: 14px; line-height: 1.43 }
+.status::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor }
+.status[data-state="running"] { color: var(--text) }
+.status[data-state="running"]::before { background: var(--green-border) }
+.status[data-state="error"], .message { color: var(--notice) }
+button, input, select { font: inherit; border: 1px solid var(--border); border-radius: 6px; min-height: 44px }
+button { cursor: pointer; background: var(--inset); color: var(--text); padding: 8px 16px; font-size: 14px; line-height: 1.43 }
+button:hover:not(:disabled) { border-color: var(--hover) }
+button:disabled, select:disabled, input:disabled { opacity: .55; cursor: default }
+input, select { color: var(--text); background: var(--canvas); padding: 8px 12px }
+input { flex: 1; min-width: min(100%, 220px) }
+select { width: 100%; margin-top: 8px }
+:focus-visible { outline: 2px solid var(--green-border); outline-offset: 3px }
+.primary {
+  width: 100%; margin-top: 16px; font-weight: 500;
+  font-size: 14px; padding: 10px 20px; background: var(--green); border-color: var(--green-border); color: var(--canvas);
+}
+.drop {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 16px; padding: 16px; border: 1px dashed var(--hover); border-radius: 6px;
+}
+.drop.drag { border-color: var(--green-border); background: var(--wash) }
+.profile-path, .proxy, .message, .privilege, dl { margin-top: 16px }
+summary { cursor: pointer }
+.profile-path form { margin-top: 8px }
+dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-bottom: 0 }
+dl div { border-top: 1px solid var(--border); padding-top: 8px }
+dd { margin: 4px 0 0; overflow-wrap: anywhere }
+code, pre, dd { font: 14px/1.43 "JetBrains Mono", ui-monospace, monospace }
+pre { max-height: 240px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 16px 0 0; color: var(--muted) }
+.privilege { border-left: 2px solid var(--green-border); padding-left: 16px }
+.privilege button { margin-top: 8px }
+footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px }
+.lan { margin-top: 16px }
+.lan label { display: flex; align-items: center; gap: 8px; width: fit-content }
+.lan input { flex: none; min-width: 0; min-height: 0; margin: 0; accent-color: var(--green-border) }
+.lan label, #copyLAN, #checkIP { margin-top: 8px }
+#lanURLs { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere }
+.row code { overflow-wrap: anywhere; min-width: 0 }
+
+@media (max-width: 480px) {
+  main { margin: 24px auto }
+  section, details.log { padding: 16px }
+  header { align-items: flex-start; flex-direction: column }
+}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Hydrat</h1>
+    <span class="status" id="state" role="status">Связь с приложением…</span>
+  </header>
+
+  <section aria-labelledby="connection-title">
+    <h2 id="connection-title">Подключение</h2>
+    <label for="mode">Режим</label>
+    <select id="mode" disabled>
+      <option value="tun">Весь трафик</option>
+      <option value="socks">Только прокси</option>
+    </select>
+    <div class="proxy" id="proxy" hidden>
+      <div class="row"><code id="address"></code><button id="copy">Копировать</button></div>
+      <small>Расширенный режим. Чтобы трафик приложения пошёл через Hydrat, вручную укажите этот прокси в настройках приложения.</small>
+    </div>
+    <div class="lan">
+      <label><input type="checkbox" id="lan" disabled>Разрешить другим устройствам</label>
+      <small id="lanWarning" hidden>Любой в вашей локальной сети, у кого есть имя пользователя и пароль, сможет пользоваться туннелем.</small>
+      <div id="lanDetails" hidden>
+        <dl>
+          <div><dt>Имя пользователя</dt><dd id="lanUser"></dd></div>
+          <div><dt>Пароль</dt><dd id="lanPassword"></dd></div>
+        </dl>
+        <p id="lanURLs"><code id="lanAddresses"></code></p>
+        <button id="copyLAN">Копировать адреса</button>
+      </div>
+    </div>
+    <div class="privilege" id="privilege" hidden>
+      <p id="privilegeText"></p>
+      <button id="elevate" hidden>Перезапустить от администратора</button>
+    </div>
+    <button class="primary" id="connect" disabled>Подключить</button>
+    <p class="message" id="message" role="alert" hidden></p>
+    <dl>
+      <div><dt>IP без Hydrat</dt><dd id="before">—</dd></div>
+      <div><dt>IP через Hydrat</dt><dd id="after">—</dd></div>
+    </dl>
+    <button id="checkIP" disabled>Проверить IP</button>
+  </section>
+
+  <section aria-labelledby="profile-title">
+    <h2 id="profile-title">Профиль Hydrat</h2>
+    <div class="drop" id="drop">
+      <span class="muted">Перетащите файл .conf из панели Hydrat</span>
+      <input type="file" id="file" accept=".conf" hidden>
+      <button id="pick" disabled>Выбрать файл</button>
+    </div>
+    <details class="profile-path">
+      <summary>Указать путь к файлу</summary>
+      <form id="pathForm" class="row">
+        <input type="text" id="path" aria-label="Путь к профилю .conf" placeholder="Путь к файлу .conf" required disabled>
+        <button id="savePath" disabled>Загрузить</button>
+      </form>
+    </details>
+    <dl>
+      <div><dt>Профиль</dt><dd id="name">—</dd></div>
+      <div><dt>Шлюз</dt><dd id="gateway">—</dd></div>
+    </dl>
+    <p class="message" id="profileError" role="alert" hidden></p>
+  </section>
+
+  <details class="log">
+    <summary>Журнал sing-box</summary>
+    <pre id="log" tabindex="0">Пока пусто</pre>
+  </details>
+  <footer>
+    <small>Закрытие вкладки не отключает VPN. Чтобы снова открыть этот интерфейс, запустите Hydrat ещё раз. Кнопка «Закрыть Hydrat» завершает приложение и отключает туннель.</small>
+    <button id="exit" disabled>Закрыть Hydrat</button>
+  </footer>
+</main>
+<script>
+const el = id => document.getElementById(id);
+const token = location.hash.slice(1);
+const stateLabels = {
+  idle: 'Отключено', starting: 'Подключается…', running: 'Подключено',
+  stopping: 'Отключается…', error: 'Ошибка'
+};
+let current, pending = false, closed = false, restarting = false, revision = 0;
+let localError = '';
+
+async function api(endpoint, method = 'GET', body) {
+  const response = await fetch('/api/' + endpoint, {
+    method, headers: {'X-Hydrat-Token': token, 'Content-Type': 'application/json'},
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  if (response.status === 403) throw new Error('Откройте Hydrat по ссылке из приложения.');
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.message || 'Запрос не выполнен.');
+  return result;
+}
+
+function setMessage(id, text) {
+  el(id).textContent = text;
+  el(id).hidden = !text;
+}
+
+function render() {
+  if (!current) {
+    setMessage('message', localError);
+    return;
+  }
+  const s = current;
+  const active = s.state === 'running' || s.state === 'starting';
+  const locked = active || s.state === 'stopping' || pending || closed || restarting;
+  el('state').dataset.state = s.state;
+  el('state').textContent = closed ? 'Приложение закрыто' : restarting ? 'Перезапуск…' :
+    (s.state === 'idle' && s.ready ? 'Готов к подключению' : stateLabels[s.state]);
+  document.title = 'Hydrat — ' + el('state').textContent;
+  el('mode').value = s.mode;
+  for (const id of ['mode', 'path', 'pick', 'savePath', 'lan']) el(id).disabled = locked;
+  el('proxy').hidden = s.mode !== 'socks';
+  el('lan').checked = s.lan;
+  el('lanWarning').hidden = !s.lan;
+  el('lanDetails').hidden = !s.username;
+  el('lanUser').textContent = s.username;
+  el('lanPassword').textContent = s.password;
+  const auth = s.username ? s.username + ':' + s.password + '@' : '';
+  el('address').textContent = 'socks5://' + auth + s.proxy;
+  const hosts = s.lanHosts || [];
+  el('lanAddresses').textContent = hosts.length
+    ? hosts.flatMap(host => ['http://' + auth + host, 'socks5://' + auth + host]).join('\n')
+    : 'Не найден IPv4-адрес локальной сети. Проверьте подключение к Wi-Fi или Ethernet.';
+  el('copyLAN').hidden = !hosts.length;
+  el('privilege').hidden = !s.needsPrivilege;
+  el('privilegeText').textContent = s.privilegeHint;
+  el('elevate').hidden = !s.elevation;
+  el('elevate').disabled = locked;
+  el('connect').textContent = active ? 'Отключить' : 'Подключить';
+  el('connect').disabled = pending || closed || restarting || s.state === 'stopping' ||
+    (!active && (!s.ready || (s.needsPrivilege && !s.elevation)));
+  el('exit').disabled = pending || closed || restarting;
+  el('name').textContent = s.name || 'Файл не выбран';
+  el('gateway').textContent = s.gateway || '—';
+  el('checkIP').disabled = pending || closed || restarting || s.state === 'starting' || s.state === 'stopping';
+  el('before').textContent = s.ipBefore || '—';
+  el('after').textContent = s.ipAfter || (active ? 'Проверяем…' : '—');
+  const log = s.log.join('\n') || 'Пока пусто';
+  if (el('log').textContent !== log) {
+    const atBottom = el('log').scrollHeight - el('log').scrollTop <= el('log').clientHeight + 8;
+    el('log').textContent = log;
+    if (atBottom) el('log').scrollTop = el('log').scrollHeight;
+  }
+  const lastLines = s.state === 'error' && s.log.length ? ' · ' + s.log.slice(-3).join(' · ') : '';
+  setMessage('message', localError || ((s.error || '') + lastLines));
+  setMessage('profileError', s.profileError);
+}
+
+async function poll() {
+  const issued = revision;
+  try {
+    if (pending) return;
+    const status = await api('status');
+    if (issued !== revision || pending || closed) return;
+    current = status;
+    if (restarting && !status.needsPrivilege) restarting = false;
+    render();
+  } catch (error) {
+    if (issued !== revision || closed || restarting) return;
+    current = undefined;
+    el('state').textContent = 'Нет связи с приложением';
+    document.title = 'Hydrat — ' + el('state').textContent;
+    for (const id of ['mode', 'path', 'pick', 'savePath', 'connect', 'elevate', 'exit', 'lan', 'checkIP']) el(id).disabled = true;
+    setMessage('message', error instanceof TypeError ? 'Откройте Hydrat снова.' : error.message);
+  } finally {
+    if (!closed) setTimeout(poll, 900);
+  }
+}
+
+async function action(endpoint, body) {
+  if (pending || closed || restarting) return;
+  revision++;
+  pending = true;
+  localError = '';
+  render();
+  try {
+    current = await api(endpoint, 'POST', body);
+    closed = endpoint === 'exit';
+    if (endpoint === 'elevate' || (endpoint === 'connect' && current.needsPrivilege)) {
+      restarting = true;
+      setTimeout(() => {
+        if (!restarting) return;
+        restarting = false;
+        localError = 'Перезапуск занял слишком много времени. Откройте Hydrat снова.';
+        render();
+      }, 15000);
+    }
+  } catch (error) {
+    localError = error instanceof TypeError ? 'Не удалось связаться с приложением.' : error.message;
+  } finally {
+    pending = false;
+    render();
+  }
+}
+
+el('lan').addEventListener('change', () => action('lan', {enabled: el('lan').checked}));
+el('checkIP').addEventListener('click', () => action('ip'));
+el('mode').addEventListener('change', () => action('mode', {mode: el('mode').value}));
+el('connect').addEventListener('click', () =>
+  action(['running', 'starting'].includes(current.state) ? 'disconnect' : 'connect'));
+el('elevate').addEventListener('click', () => action('elevate'));
+el('exit').addEventListener('click', () => action('exit'));
+el('pick').addEventListener('click', () => el('file').click());
+el('pathForm').addEventListener('submit', event => {
+  event.preventDefault();
+  action('profile', {path: el('path').value});
+});
+async function upload(file) {
+  if (!file || el('pick').disabled) return;
+  try {
+    if (file.size > 128 * 1024) throw new Error('Размер профиля превышает 128 КиБ.');
+    await action('profile', {name: file.name, contents: await file.text()});
+  } catch (error) {
+    localError = error.message;
+    render();
+  }
+}
+el('file').addEventListener('change', event => {
+  upload(event.target.files[0]);
+  event.target.value = '';
+});
+window.addEventListener('dragover', event => event.preventDefault());
+window.addEventListener('drop', event => event.preventDefault());
+el('drop').addEventListener('dragover', () => {
+  if (!el('pick').disabled) el('drop').classList.add('drag');
+});
+el('drop').addEventListener('dragleave', () => el('drop').classList.remove('drag'));
+el('drop').addEventListener('drop', event => {
+  el('drop').classList.remove('drag');
+  upload(event.dataTransfer.files[0]);
+});
+async function copyText(button, target, label) {
+  try {
+    await navigator.clipboard.writeText(el(target).textContent);
+    el(button).textContent = 'Скопировано';
+    setTimeout(() => { el(button).textContent = label; }, 1400);
+  } catch {
+    localError = 'Выделите адрес прокси и скопируйте его вручную.';
+    render();
+  }
+}
+el('copy').addEventListener('click', () => copyText('copy', 'address', 'Копировать'));
+el('copyLAN').addEventListener('click', () => copyText('copyLAN', 'lanAddresses', 'Копировать адреса'));
+poll();
+</script>
+</body>
+</html>

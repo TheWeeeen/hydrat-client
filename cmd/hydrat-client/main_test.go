@@ -6,6 +6,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/TheWeeeen/hydrat-client/internal/engine"
+	"github.com/TheWeeeen/hydrat-client/internal/profile"
 )
 
 const sampleProfile = `[Interface]
@@ -31,7 +34,7 @@ func writeProfile(t *testing.T, body string) string {
 }
 
 func TestParseProfileReadsGatewayFields(t *testing.T) {
-	profile, err := parseProfile(writeProfile(t, sampleProfile))
+	profile, err := profile.Load(writeProfile(t, sampleProfile))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,14 +51,14 @@ func TestParseProfileAddsPrefixAndDefaults(t *testing.T) {
 	body = strings.Replace(body, "DNS = 10.44.0.1\n", "", 1)
 	body = strings.Replace(body, "PersistentKeepalive = 25\n", "", 1)
 	body = strings.Replace(body, "Endpoint = 203.0.113.10:51820", "Endpoint = gateway.example.net", 1)
-	profile, err := parseProfile(writeProfile(t, body))
+	profile, err := profile.Load(writeProfile(t, body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if profile.Address != "10.44.0.2/32" {
 		t.Fatalf("address=%q", profile.Address)
 	}
-	if profile.DNS != "10.44.0.1" || profile.Keepalive != defaultKeepalive {
+	if profile.DNS != "10.44.0.1" || profile.Keepalive != 25 {
 		t.Fatalf("defaults not applied: %+v", profile)
 	}
 	if !strings.HasSuffix(profile.Endpoint, ":51820") {
@@ -71,22 +74,22 @@ func TestParseProfileRejectsUnsupportedAndBrokenInput(t *testing.T) {
 		"no peer":    strings.Replace(sampleProfile, "PublicKey = YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXoxMjM0NTY3ODkwMQ==\n", "", 1),
 	}
 	for name, body := range cases {
-		if _, err := parseProfile(writeProfile(t, body)); err == nil {
+		if _, err := profile.Load(writeProfile(t, body)); err == nil {
 			t.Fatalf("%s: expected an error", name)
 		}
 	}
-	if _, err := parseProfile(filepath.Join(t.TempDir(), "missing.conf")); err == nil {
+	if _, err := profile.Load(filepath.Join(t.TempDir(), "missing.conf")); err == nil {
 		t.Fatal("missing profile was accepted")
 	}
 }
 
 func TestBuildConfigModes(t *testing.T) {
-	profile, err := parseProfile(writeProfile(t, sampleProfile))
+	profile, err := profile.Load(writeProfile(t, sampleProfile))
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	both, warnings := buildConfig(profile, 2080, map[string]bool{"tun": true, "socks": true})
+	both, warnings := engine.BuildConfig(profile, 2080, map[string]bool{"tun": true, "socks": true})
 	if len(warnings) != 0 {
 		t.Fatalf("unexpected warnings: %v", warnings)
 	}
@@ -117,7 +120,7 @@ func TestBuildConfigModes(t *testing.T) {
 		t.Fatalf("keepalive=%v", peer["persistent_keepalive_interval"])
 	}
 
-	socksOnly, _ := buildConfig(profile, 2080, map[string]bool{"socks": true})
+	socksOnly, _ := engine.BuildConfig(profile, 2080, map[string]bool{"socks": true})
 	if len(socksOnly["inbounds"].([]any)) != 1 {
 		t.Fatalf("socks-only inbounds=%v", socksOnly["inbounds"])
 	}
@@ -125,7 +128,7 @@ func TestBuildConfigModes(t *testing.T) {
 		t.Fatal("socks mode must not write a cache file")
 	}
 
-	hostname, warnings := buildConfig(withEndpoint(profile, "gateway.example.net:51820"), 2080, map[string]bool{"tun": true})
+	hostname, warnings := engine.BuildConfig(withEndpoint(profile, "gateway.example.net:51820"), 2080, map[string]bool{"tun": true})
 	if len(warnings) == 0 {
 		t.Fatal("hostname endpoint in tun mode should warn")
 	}
@@ -135,7 +138,7 @@ func TestBuildConfigModes(t *testing.T) {
 	}
 }
 
-func withEndpoint(profile wgProfile, endpoint string) wgProfile {
+func withEndpoint(profile profile.Profile, endpoint string) profile.Profile {
 	profile.Endpoint = endpoint
 	return profile
 }
@@ -154,11 +157,11 @@ func TestParseModes(t *testing.T) {
 }
 
 func TestConfigIsValidJSONAndKeepsGatewayDNS(t *testing.T) {
-	profile, err := parseProfile(writeProfile(t, sampleProfile))
+	profile, err := profile.Load(writeProfile(t, sampleProfile))
 	if err != nil {
 		t.Fatal(err)
 	}
-	config, _ := buildConfig(profile, 2080, map[string]bool{"tun": true, "socks": true})
+	config, _ := engine.BuildConfig(profile, 2080, map[string]bool{"tun": true, "socks": true})
 	raw, err := json.Marshal(config)
 	if err != nil {
 		t.Fatal(err)
